@@ -9,6 +9,7 @@ by surfacing local and national research resources.
 
 import json
 import os
+import sys
 from typing import Dict, List, Optional
 
 
@@ -52,10 +53,10 @@ class InstitutionRegistry:
                 data = json.load(f)
                 self.institutions = data.get("institutions", [])
         except FileNotFoundError:
-            print(f"Warning: Institution registry not found at {data_path}")
+            print(f"Warning: Institution registry not found at {data_path}", file=sys.stderr)
             self.institutions = []
         except json.JSONDecodeError:
-            print(f"Warning: Invalid JSON in institution registry at {data_path}")
+            print(f"Warning: Invalid JSON in institution registry at {data_path}", file=sys.stderr)
             self.institutions = []
 
     def _normalize_state(self, state_str: str) -> str:
