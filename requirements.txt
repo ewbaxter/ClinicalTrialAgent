@@ -1,3 +1,4 @@
 anthropic>=1.0.0
 streamlit>=1.31.0
 requests>=2.31.0
+mcp[cli]>=1.23,<2
