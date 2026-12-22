@@ -8,6 +8,8 @@ import requests
 from typing import Dict, List, Optional
 import time
 
+from services.institution_registry import InstitutionRegistry
+
 
 class ClinicalTrialsAPI:
     """
@@ -42,7 +44,10 @@ class ClinicalTrialsAPI:
         # Parse patient location into city and state
         parts = [p.strip() for p in patient_location.split(",")]
         patient_city = parts[0].lower() if parts else ""
-        patient_state = parts[1].lower() if len(parts) > 1 else parts[0].lower()
+        patient_state = parts[1] if len(parts) > 1 else parts[0]
+        # Expand abbreviations ("CO" -> "colorado") so state names are compared exactly;
+        # a substring match would wrongly match "co" inside "british columbia".
+        patient_state = InstitutionRegistry.STATE_ABBREVIATIONS.get(patient_state.upper(), patient_state).lower()
 
         # Score each location: city+state match = 2, state match = 1, no match = 0
         best_score = 0
@@ -54,7 +59,7 @@ class ClinicalTrialsAPI:
             loc_city = loc.get("city", "").lower()
 
             # Check state match (handle both abbreviation and full name)
-            if loc_state and (patient_state in loc_state or loc_state in patient_state):
+            if loc_state and loc_state == patient_state:
                 score = 1
                 # Check city match
                 if loc_city and (patient_city in loc_city or loc_city in patient_city):
@@ -178,6 +183,19 @@ class ClinicalTrialsAPI:
                     "total_sites": len(locations)
                 }
                 trials.append(trial)
+
+            # A city match is exact, so nearby suburbs are missed (e.g. "Denver" misses
+            # Englewood and Aurora). If a "City, State" search finds nothing, retry by state.
+            if not trials and location and "," in location:
+                state = location.split(",", 1)[1].strip()
+                if state:
+                    fallback = self.search_studies(condition, state, recruiting_status, max_results)
+                    if fallback.get("trials"):
+                        fallback["location_note"] = (
+                            f"No trials are listed in '{location}' itself; "
+                            f"showing trials anywhere in '{state}'."
+                        )
+                        return fallback
 
             return {
                 "trials_found": len(trials),
