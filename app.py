@@ -198,6 +198,14 @@ def main():
         st.markdown("### 📊 Current Status")
         st.info("**REAL MODE** - Using REAL API integration")
 
+        use_mcp = st.checkbox(
+            "Use MCP server for search tools",
+            value=False,
+            help="Trial search and institution search run through mcp_server.py (the same "
+                 "server Claude Desktop uses). Off = the built-in tools. If the server "
+                 "cannot start, the agent falls back to the built-in tools."
+        )
+
         if st.button("🗑️ Clear History"):
             st.session_state.search_history = []
             st.session_state.agent_activities = []
@@ -264,7 +272,8 @@ def main():
             agent = ClinicalTrialAgent(
                 api_key=api_key,
                 model=model,
-                activity_callback=activity_callback
+                activity_callback=activity_callback,
+                use_mcp=use_mcp
             )
 
             # Run search with real-time updates

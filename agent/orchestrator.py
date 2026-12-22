@@ -8,6 +8,7 @@ import json
 from typing import Dict, List, Any, Optional, Callable
 from datetime import datetime
 from agent.logger import AgentLogger
+from agent.mcp_tools import MCPToolBridge
 from services.clinicaltrials_api import ClinicalTrialsAPI
 from services.institution_registry import InstitutionRegistry
 
@@ -23,9 +24,14 @@ class ClinicalTrialAgent:
             model: str = "claude-sonnet-5-5",
             activity_callback: Optional[Callable] = None,
             enable_logging: bool = True,
-            verbose_console: bool = False
+            verbose_console: bool = False,
+            use_mcp: bool = False
 
     ):
+        # When use_mcp is True, the search tools come from mcp_server.py instead of the
+        # built-in versions below. Default False keeps the original behaviour exactly.
+        self.use_mcp = use_mcp
+        self._mcp: Optional[MCPToolBridge] = None
         self.client = anthropic.Anthropic(api_key=api_key)
         self.model = model
         self.conversation_history = []
@@ -225,14 +231,20 @@ class ClinicalTrialAgent:
         Execute tool calls. In Phase 1, these are mocks.
         """
 
+        # Tools served by the MCP server (only when MCP mode is on and connected)
+        via_mcp = self._mcp is not None and tool_name in self._mcp.tool_names
+
         # Log the tool call to UI
         self._log_activity(
             'tool_call',
-            f"Calling tool: {tool_name}",
+            f"Calling tool: {tool_name}" + (" (via MCP server)" if via_mcp else ""),
             tool_name=tool_name,
             tool_input=tool_input,
             iteration=iteration
         )
+
+        if via_mcp:
+            return self._mcp.call_tool(tool_name, tool_input)
 
         # Mock implementations for demo purposes
         if tool_name == "search_clinical_trials":
@@ -357,6 +369,29 @@ class ClinicalTrialAgent:
 
     def run_autonomous_search(self, patient_criteria: Dict) -> Dict:
         """
+        Run the agentic search. In MCP mode, starts the MCP server for the duration of
+        the search and shuts it down afterwards. If the server cannot start, the search
+        continues with the built-in tools.
+        """
+        if not self.use_mcp:
+            return self._run_search(patient_criteria)
+
+        bridge = MCPToolBridge()
+        try:
+            bridge.start()
+            self._mcp = bridge
+            self._log_activity('thinking', f"Connected to MCP server with tools: {', '.join(bridge.tool_names)}")
+        except RuntimeError as e:
+            bridge.close()
+            self._log_activity('thinking', f"MCP server unavailable ({e}). Using built-in tools instead.")
+        try:
+            return self._run_search(patient_criteria)
+        finally:
+            self._mcp = None
+            bridge.close()
+
+    def _run_search(self, patient_criteria: Dict) -> Dict:
+        """
         Main agentic workflow - Claude autonomously plans and executes trial matching.
         """
 
@@ -396,6 +431,12 @@ Please autonomously search, filter, and rank trials. Show me your step-by-step r
         # ephemeral cache breakpoints. On cache hits, input tokens for these
         # blocks are billed at ~10% of the base rate.
         tools = self.get_tool_definitions()
+        if self._mcp is not None:
+            # Use the server's version of any tool it provides; keep the built-in
+            # tools it doesn't (eligibility, ranking, saving, trial details).
+            mcp_tools = self._mcp.tool_definitions()
+            served = {t["name"] for t in mcp_tools}
+            tools = [t for t in tools if t["name"] not in served] + mcp_tools
         tools[-1]["cache_control"] = {"type": "ephemeral"}
         system_blocks = [
             {

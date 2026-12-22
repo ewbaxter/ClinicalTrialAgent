@@ -34,10 +34,12 @@ def search_clinical_trials(
 
 
 @mcp.tool()
-def search_institutions(location: str, specialties: list[str] | None = None) -> dict:
+def search_institutional_resources(location: str, specialties: list[str] | None = None) -> dict:
     """
     Search for research institutions with clinical trial programs near the patient.
     Returns local and national institutions with links to their trial finder pages.
+    Use AFTER searching ClinicalTrials.gov to provide additional resources the patient
+    can explore directly.
 
     Args:
         location: Patient's city and state (e.g., "Denver, CO")
