@@ -4,6 +4,7 @@ Real ClinicalTrials.gov API integration
 API v2 Documentation: https://clinicaltrials.gov/data-api/api
 """
 
+import re
 import requests
 from typing import Dict, List, Optional
 import time
@@ -210,16 +211,34 @@ class ClinicalTrialsAPI:
                 "trials": []
             }
 
-    def get_study_details(self, nct_id: str) -> Dict:
+    @staticmethod
+    def _clean_contacts(contacts: List[Dict]) -> List[Dict]:
+        """Keep only contacts a patient could actually use (a phone number or an email)."""
+        cleaned = []
+        for c in contacts or []:
+            if c.get("phone") or c.get("email"):
+                cleaned.append({k: c[k] for k in ("name", "role", "phone", "email") if c.get(k)})
+        return cleaned
+
+    def get_study_details(self, nct_id: str, location: Optional[str] = None, max_sites: int = 10) -> Dict:
         """
-        Get detailed information about a specific trial
+        Get details and REAL contact information for a specific trial.
+
+        Trials can have hundreds of sites, so only the sites in the patient's state are
+        returned (recruiting ones first, then ones in the patient's city).
 
         Args:
             nct_id: NCT identifier (e.g., "NCT04234567")
+            location: Patient location (e.g., "Denver, CO") used to choose which sites to show
+            max_sites: Maximum number of sites to include
 
         Returns:
-            Dict with detailed trial information
+            Dict with trial information, central contacts and nearby site contacts
         """
+
+        nct_id = (nct_id or "").strip().upper()
+        if not re.fullmatch(r"NCT\d{8}", nct_id):
+            return {"error": f"'{nct_id}' is not a valid NCT ID (expected a format like NCT01234567)"}
 
         params = {
             "query.term": f"AREA[NCTId]{nct_id}",
@@ -249,17 +268,64 @@ class ClinicalTrialsAPI:
             eligibility_module = protocol.get("eligibilityModule", {})
             contacts_locations = protocol.get("contactsLocationsModule", {})
 
+            status_module = protocol.get("statusModule", {})
+
+            # Choose which sites to show: the patient's state only, best matches first
+            all_sites = contacts_locations.get("locations", [])
+            sites = all_sites
+            if location:
+                parts = [p.strip() for p in location.split(",")]
+                city = parts[0].lower()
+                state_text = parts[1] if len(parts) > 1 else parts[0]
+                state = InstitutionRegistry.STATE_ABBREVIATIONS.get(state_text.upper(), state_text).lower()
+                sites = [s for s in all_sites if s.get("state", "").lower() == state]
+
+                def rank(s):
+                    recruiting = 0 if s.get("status", "").upper() in ("RECRUITING", "NOT_YET_RECRUITING") else 1
+                    in_city = 0 if city and city in s.get("city", "").lower() else 1
+                    return (recruiting, in_city)
+
+                sites = sorted(sites, key=rank)
+
+            shown_sites = []
+            for s in sites[:max_sites]:
+                site = {
+                    "facility": s.get("facility", ""),
+                    "city": s.get("city", ""),
+                    "state": s.get("state", ""),
+                    "status": s.get("status", ""),
+                }
+                site_contacts = self._clean_contacts(s.get("contacts", []))
+                if site_contacts:
+                    site["contacts"] = site_contacts
+                shown_sites.append(site)
+
+            central_contacts = self._clean_contacts(contacts_locations.get("centralContacts", []))
+            has_contact = bool(central_contacts) or any("contacts" in s for s in shown_sites)
+
+            criteria = eligibility_module.get("eligibilityCriteria", "")
+            if len(criteria) > 8000:
+                criteria = criteria[:8000] + "\n[... truncated; see the ClinicalTrials.gov page for the rest]"
+
             return {
                 "nct_id": nct_id,
                 "title": id_module.get("briefTitle", ""),
-                "description": description_module.get("briefSummary", ""),
-                "detailed_description": description_module.get("detailedDescription", ""),
-                "eligibility_criteria": eligibility_module.get("eligibilityCriteria", ""),
+                "status": status_module.get("overallStatus", ""),
+                "url": f"https://clinicaltrials.gov/study/{nct_id}",
+                "summary": description_module.get("briefSummary", ""),
+                "eligibility_criteria": criteria,
                 "min_age": eligibility_module.get("minimumAge", ""),
                 "max_age": eligibility_module.get("maximumAge", ""),
-                "gender": eligibility_module.get("sex", "ALL"),
-                "locations": contacts_locations.get("locations", []),
-                "contacts": contacts_locations.get("centralContacts", [])
+                "sex": eligibility_module.get("sex", "ALL"),
+                "central_contacts": central_contacts,
+                "sites": shown_sites,
+                "total_sites": len(all_sites),
+                "sites_in_patient_state": len(sites) if location else None,
+                "contact_note": None if has_contact else (
+                    "No phone or email is listed for this trial"
+                    + (" at sites in the patient's state" if location else "")
+                    + ". Do not make one up; direct the patient to the ClinicalTrials.gov page."
+                ),
             }
 
         except requests.exceptions.RequestException as e:

@@ -193,13 +193,17 @@ class ClinicalTrialAgent:
             },
             {
                 "name": "get_trial_details",
-                "description": "Get detailed information about specific trials. Use when user wants to learn more about a specific trial.",
+                "description": "Get the full details and REAL contact information (coordinator names, phone numbers, emails) for one trial from ClinicalTrials.gov. Call this for each trial you plan to recommend. Only report contact details this tool returns; never guess or invent them.",
                 "input_schema": {
                     "type": "object",
                     "properties": {
                         "nct_id": {
                             "type": "string",
-                            "description": "NCT identifier for the trial"
+                            "description": "NCT identifier for the trial (e.g., 'NCT07227740')"
+                        },
+                        "location": {
+                            "type": "string",
+                            "description": "Patient's city and state (e.g., 'Denver, CO'). Used to show only the sites near the patient."
                         }
                     },
                     "required": ["nct_id"]
@@ -260,7 +264,7 @@ class ClinicalTrialAgent:
             return self._mock_save_results(tool_input)
 
         elif tool_name == "get_trial_details":
-            return self._mock_get_details(tool_input)
+            return self._get_trial_details(tool_input)
 
         elif tool_name == "search_institutional_resources":
             return self._search_institutions(tool_input)
@@ -339,25 +343,12 @@ class ClinicalTrialAgent:
             "trials_saved": len(params.get("matched_trials", []))
         }
 
-    def _mock_get_details(self, params: Dict) -> Dict:
-        """Mock trial details retrieval"""
-        nct_id = params.get("nct_id")
-        return {
-            "nct_id": nct_id,
-            "title": "Detailed Study Information",
-            "description": "This is a Phase 2 clinical trial investigating...",
-            "eligibility_criteria": {
-                "inclusion": ["Age 18-75", "Confirmed diagnosis", "Adequate organ function"],
-                "exclusion": ["Prior similar treatment", "Significant comorbidities"]
-            },
-            "locations": [
-                {"facility": "University of Colorado Hospital", "city": "Aurora", "state": "CO", "status": "Recruiting"}
-            ],
-            "contacts": {
-                "primary": "research@uchealth.org",
-                "phone": "303-555-0100"
-            }
-        }
+    def _get_trial_details(self, params: Dict) -> Dict:
+        """Real trial details and contact information from ClinicalTrials.gov"""
+        return self.ct_api.get_study_details(
+            nct_id=params.get("nct_id", ""),
+            location=params.get("location")
+        )
 
     def _search_institutions(self, params: Dict) -> Dict:
         """Search institutional registry for research resources near patient"""
@@ -405,8 +396,9 @@ When given patient criteria, you should:
 1. Search for relevant trials using search_clinical_trials
 2. Check eligibility using check_eligibility
 3. Rank the eligible trials using rank_trials
-4. Search for local and national research institutions using search_institutional_resources
-5. Save the results using save_search_results
+4. For each trial you plan to recommend, call get_trial_details (pass the patient's location) to get its real contact information
+5. Search for local and national research institutions using search_institutional_resources
+6. Save the results using save_search_results
 
 Be autonomous - decide which tools to use and in what order. If you get no results, try broadening the search criteria. If you get too many results, try adding more specific filters.
 
@@ -416,6 +408,7 @@ Always explain your reasoning for each step so the user can see your decision-ma
 
 IMPORTANT: In your final results:
 - For each recommended trial, include a direct link to the trial on ClinicalTrials.gov using the format: https://clinicaltrials.gov/study/{NCT_ID} (e.g., https://clinicaltrials.gov/study/NCT03995238). Present the link as a clickable markdown link.
+- For each recommended trial, include the contact name, phone number and email exactly as returned by get_trial_details, preferring contacts at sites near the patient. NEVER invent, guess or alter a phone number, email address or name. If get_trial_details lists no contact for a trial, say that no contact is listed and point the patient to the ClinicalTrials.gov link.
 - After listing matched trials, include an "Additional Research Resources" section with local and national institutions the patient can contact directly. Include the institution name and a link to their trial finder page. These institutions may have trials not yet listed on ClinicalTrials.gov."""
 
         user_message = f"""Find clinical trials for a patient with the following criteria:

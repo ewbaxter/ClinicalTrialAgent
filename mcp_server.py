@@ -34,6 +34,20 @@ def search_clinical_trials(
 
 
 @mcp.tool()
+def get_trial_details(nct_id: str, location: str | None = None) -> dict:
+    """
+    Get the full details and REAL contact information (coordinator names, phone numbers,
+    emails) for one trial from ClinicalTrials.gov. Only report contact details this tool
+    returns; never guess or invent them.
+
+    Args:
+        nct_id: NCT identifier for the trial (e.g., "NCT07227740")
+        location: Patient's city and state (e.g., "Denver, CO"). Used to show only the sites near the patient.
+    """
+    return api.get_study_details(nct_id, location)
+
+
+@mcp.tool()
 def search_institutional_resources(location: str, specialties: list[str] | None = None) -> dict:
     """
     Search for research institutions with clinical trial programs near the patient.
