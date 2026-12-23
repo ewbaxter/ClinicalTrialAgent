@@ -9,7 +9,10 @@ import requests
 from typing import Dict, List, Optional
 import time
 
-from services.institution_registry import InstitutionRegistry
+try:
+    from services.institution_registry import InstitutionRegistry
+except ModuleNotFoundError:  # running this file directly as a script
+    from institution_registry import InstitutionRegistry
 
 
 class ClinicalTrialsAPI:
