@@ -31,6 +31,8 @@ class ClinicalTrialAgent:
         # When use_mcp is True, the search tools come from mcp_server.py instead of the
         # built-in versions below. Default False keeps the original behaviour exactly.
         self.use_mcp = use_mcp
+        self._trial_cache: Dict[str, Dict] = {}
+        self._patient_location = ""
         self._mcp: Optional[MCPToolBridge] = None
         self.client = anthropic.Anthropic(api_key=api_key)
         self.model = model
@@ -142,7 +144,7 @@ class ClinicalTrialAgent:
             },
             {
                 "name": "rank_trials",
-                "description": "Rank eligible trials by relevance to patient. Consider distance, phase, enrollment status. Use after eligibility filtering.",
+                "description": "Order trials from this search by where their nearest site is relative to the patient (same city, then same state, then elsewhere) and by recruiting status. Does NOT calculate distances in miles or relevance scores. Use after eligibility filtering.",
                 "input_schema": {
                     "type": "object",
                     "properties": {
@@ -153,16 +155,7 @@ class ClinicalTrialAgent:
                         },
                         "patient_location": {
                             "type": "string",
-                            "description": "Patient's city and state for distance calculation"
-                        },
-                        "preference_weights": {
-                            "type": "object",
-                            "description": "Optional weights for ranking factors",
-                            "properties": {
-                                "distance": {"type": "number"},
-                                "phase": {"type": "number"},
-                                "enrollment": {"type": "number"}
-                            }
+                            "description": "Patient's city and state (e.g., 'Denver, CO')"
                         }
                     },
                     "required": ["eligible_trial_ids"]
@@ -248,7 +241,10 @@ class ClinicalTrialAgent:
         )
 
         if via_mcp:
-            return self._mcp.call_tool(tool_name, tool_input)
+            result = self._mcp.call_tool(tool_name, tool_input)
+            if tool_name == "search_clinical_trials":
+                self._remember_trials(result)
+            return result
 
         # Mock implementations for demo purposes
         if tool_name == "search_clinical_trials":
@@ -258,7 +254,7 @@ class ClinicalTrialAgent:
             return self._mock_check_eligibility(tool_input)
 
         elif tool_name == "rank_trials":
-            return self._mock_rank_trials(tool_input)
+            return self._rank_trials(tool_input)
 
         elif tool_name == "save_search_results":
             return self._mock_save_results(tool_input)
@@ -283,6 +279,7 @@ class ClinicalTrialAgent:
             max_results=params.get("max_results", 20)
         )
 
+        self._remember_trials(result)
         return result
 
     def _mock_check_eligibility(self, params: Dict) -> Dict:
@@ -314,24 +311,71 @@ class ClinicalTrialAgent:
             "ineligible_trials": ineligible
         }
 
-    def _mock_rank_trials(self, params: Dict) -> Dict:
-        """Mock trial ranking"""
-        trial_ids = params.get("eligible_trial_ids", [])
+    def _remember_trials(self, result: Dict) -> None:
+        """Keep this run's search results so rank_trials can use real trial data."""
+        for trial in result.get("trials", []) if isinstance(result, dict) else []:
+            if trial.get("nct_id"):
+                self._trial_cache[trial["nct_id"]] = trial
 
-        # Simple mock ranking
-        ranked = [
-            {
-                "nct_id": tid,
-                "rank": idx + 1,
-                "relevance_score": 0.95 - (idx * 0.1),
-                "distance_miles": 5 + (idx * 3),
-                "reason": f"High relevance, close proximity"
-            }
-            for idx, tid in enumerate(trial_ids)
-        ]
+    def _rank_trials(self, params: Dict) -> Dict:
+        """
+        Rank trials using only facts we actually have: where the trial's nearest site is
+        relative to the patient, and recruiting status. No distances or scores are invented.
+        """
+        patient_location = params.get("patient_location") or self._patient_location or ""
+        parts = [p.strip() for p in patient_location.split(",")]
+        patient_city = parts[0].lower() if len(parts) > 1 else ""
+        state_text = parts[-1] if parts and parts[-1] else ""
+        patient_state = InstitutionRegistry.STATE_ABBREVIATIONS.get(state_text.upper(), state_text).lower()
+
+        status_order = {"RECRUITING": 0, "NOT_YET_RECRUITING": 1, "ENROLLING_BY_INVITATION": 2}
+        scored, unknown = [], []
+
+        for index, trial_id in enumerate(params.get("eligible_trial_ids", [])):
+            trial = self._trial_cache.get(trial_id)
+            if not trial:
+                unknown.append({"nct_id": trial_id,
+                                "factors": ["Not found in this search's results, so it could not be ranked"]})
+                continue
+
+            loc_parts = [p.strip() for p in trial.get("location", "").split(",")]
+            site_city = loc_parts[0].lower() if len(loc_parts) > 1 else ""
+            site_state = loc_parts[-1].lower() if loc_parts and loc_parts[-1] else ""
+            facility = trial.get("facility", "")
+            where = ", ".join(x for x in (facility, trial.get("location", "")) if x)
+
+            if patient_city and site_city == patient_city and site_state == patient_state:
+                tier, factor = 0, f"Nearest listed site is in the patient's city: {where}"
+            elif patient_state and site_state == patient_state:
+                tier, factor = 1, f"Nearest listed site is in the patient's state: {where}"
+            elif site_state:
+                tier, factor = 2, f"Nearest listed site is outside the patient's state: {where}"
+            else:
+                tier, factor = 3, "No site location is listed"
+
+            status = trial.get("status", "")
+            scored.append(((tier, status_order.get(status, 3), index), {
+                "nct_id": trial_id,
+                "title": trial.get("title", ""),
+                "status": status,
+                "phase": trial.get("phase", ""),
+                "location": trial.get("location", ""),
+                "facility": facility,
+                "factors": [factor, f"Status: {status or 'unknown'}"],
+            }))
+
+        ranked = [item for _, item in sorted(scored, key=lambda pair: pair[0])] + unknown
+        for rank, item in enumerate(ranked, start=1):
+            item["rank"] = rank
 
         return {
-            "ranked_trials": ranked
+            "ranked_trials": ranked,
+            "ranking_basis": "Ordered by (1) site location relative to the patient, (2) recruiting status. "
+                             "Ties keep ClinicalTrials.gov's own relevance order.",
+            "note": "No distances or relevance scores are calculated. Do not state distances in miles or "
+                    "numeric scores; describe proximity using the city/state facts above, and use your own "
+                    "judgment about how well each trial's topic fits the patient's conditions. A site in a "
+                    "neighboring suburb counts as 'same state', not 'same city'."
         }
 
     def _mock_save_results(self, params: Dict) -> Dict:
@@ -386,6 +430,10 @@ class ClinicalTrialAgent:
         Main agentic workflow - Claude autonomously plans and executes trial matching.
         """
 
+        # Fresh trial memory for ranking, and the patient's location
+        self._trial_cache = {}
+        self._patient_location = patient_criteria.get("location", "")
+
         # Log search start
         self._log_activity('start', 'Agent initialized and starting autonomous search',
                            patient_criteria=patient_criteria)
@@ -408,7 +456,7 @@ Always explain your reasoning for each step so the user can see your decision-ma
 
 IMPORTANT: In your final results:
 - For each recommended trial, include a direct link to the trial on ClinicalTrials.gov using the format: https://clinicaltrials.gov/study/{NCT_ID} (e.g., https://clinicaltrials.gov/study/NCT03995238). Present the link as a clickable markdown link.
-- For each recommended trial, include the contact name, phone number and email exactly as returned by get_trial_details, preferring contacts at sites near the patient. NEVER invent, guess or alter a phone number, email address or name. If get_trial_details lists no contact for a trial, say that no contact is listed and point the patient to the ClinicalTrials.gov link.
+- For each recommended trial, include the contact name, phone number and email exactly as returned by get_trial_details, preferring contacts at sites near the patient. NEVER invent, guess or alter a phone number, email address or name. Do not state distances in miles or numeric match scores unless a tool actually returned them; describe proximity using the city/state facts from the tools. If get_trial_details lists no contact for a trial, say that no contact is listed and point the patient to the ClinicalTrials.gov link.
 - After listing matched trials, include an "Additional Research Resources" section with local and national institutions the patient can contact directly. Include the institution name and a link to their trial finder page. These institutions may have trials not yet listed on ClinicalTrials.gov."""
 
         user_message = f"""Find clinical trials for a patient with the following criteria:
