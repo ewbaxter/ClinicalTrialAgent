@@ -33,18 +33,28 @@ Built to demonstrate modern agentic AI patterns and healthcare domain expertise.
 - Real-time UI with activity streaming
 - Production logging system
 - Search history management
-- Deterministic temperature setting (0.0) for clinical consistency
+- Real trial contact details (coordinator names, phone, email) from ClinicalTrials.gov, limited to sites in the patient's state
+- Trials ranked on verifiable facts (site location relative to the patient, recruiting status) - no invented scores or distances
+- State-level fallback when a city search finds nothing (e.g. Denver searches also reach Englewood and Aurora sites)
+- MCP server (`mcp_server.py`) exposing trial search, trial details and institution search to any MCP client, including Claude Desktop
+- Optional MCP mode in the Streamlit app (sidebar checkbox) that runs the search tools through the MCP server
 - Direct ClinicalTrials.gov links in final results (clickable links to each recommended trial)
 - Graceful fallback when max iterations reached (agent summarizes partial results instead of failing)
 - Institutional research registry — local and national research centers with trial finder links
 - Smart location matching — displays the nearest trial site and facility name
 
+**⚠️ Known limitations (placeholders, not yet real):**
+- `check_eligibility` only tests age 18-75; it does not read the trial's eligibility criteria
+- `save_search_results` reports success but does not store anything
+- Ranking uses site location and recruiting status only; it does not judge how well a trial fits the condition (Claude does that from the trial text) or calculate distances
+
 **🔜 v0.2 Planned Features:**
-- Temperature control UI (Deterministic/Creative dropdown)
+- Real eligibility parsing from trial criteria
 - MongoDB persistence for search results
 - Email alerts for new trial matches
 - Automated monitoring for trial updates
-- Enhanced eligibility parsing from trial criteria
+- Distance-based ranking using site coordinates
+- Related publications (PubMed / Europe PMC) for each trial
 
 ## 🏗️ Architecture
 ```
@@ -55,18 +65,18 @@ Built to demonstrate modern agentic AI patterns and healthcare domain expertise.
            ▼
 ┌─────────────────────────────┐
 │  Agent Orchestrator         │
-│  (Claude Sonnet 4.6)        │ ← Autonomous decision-making
+│  (Claude Sonnet 5.5)        │ ← Autonomous decision-making
 │  - Tool selection           │
 │  - Multi-step planning      │
 │  - Adaptive reasoning       │
 └─────┬──────────────────────┘
       │
-      ├─→ [Tool: search_trials] ────→ ClinicalTrials.gov API
-      ├─→ [Tool: check_eligibility] → Eligibility Logic
-      ├─→ [Tool: rank_trials] ──────→ Relevance Scoring
-      ├─→ [Tool: save_results] ─────→ MongoDB (planned)
-      ├─→ [Tool: get_details] ──────→ Trial Details
-      └─→ [Tool: institutions] ─────→ Research Institution Registry
+      ├─→ [Tool: search_trials] ────→ ClinicalTrials.gov API      (built-in or MCP server)
+      ├─→ [Tool: check_eligibility] → Age check only (placeholder)
+      ├─→ [Tool: rank_trials] ──────→ Location + status ordering
+      ├─→ [Tool: save_results] ─────→ Placeholder (MongoDB planned)
+      ├─→ [Tool: get_details] ──────→ Trial details + real contacts (built-in or MCP server)
+      └─→ [Tool: institutions] ─────→ Research Institution Registry (built-in or MCP server)
            │
            ▼
       ┌──────────────┐
@@ -76,7 +86,8 @@ Built to demonstrate modern agentic AI patterns and healthcare domain expertise.
 
 ## 🛠️ Tech Stack
 
-- **AI/LLM**: Anthropic Claude Sonnet 4.6 (with function calling/tool use)
+- **AI/LLM**: Anthropic Claude Sonnet 5.5 (with function calling/tool use)
+- **Tool protocol**: Model Context Protocol (MCP) via the Python SDK (`mcp`, pinned below v2)
 - **Backend**: Python 3.10+
 - **Web Framework**: Streamlit
 - **APIs**: ClinicalTrials.gov API v2
@@ -141,7 +152,8 @@ The app will open in your browser at `http://localhost:8501`
    - See real-time reasoning and tool calls
 
 3. **Review Results**
-   - Matched clinical trials with relevance scores
+   - Matched clinical trials, ordered by site location and recruiting status
+   - Real contact names, phone numbers and emails for each recommended trial (or a note that none is listed)
    - Direct links to each trial on ClinicalTrials.gov (e.g., `https://clinicaltrials.gov/study/NCT03995238`)
    - Agent's decision-making process
    - Search history
@@ -156,10 +168,11 @@ The agent autonomously executes this workflow:
 
 1. **Initial Search**: Searches ClinicalTrials.gov with patient condition
 2. **Broadening Strategy**: If needed, tries alternative search terms
-3. **Eligibility Filtering**: Checks age, gender, condition criteria
-4. **Relevance Ranking**: Ranks by proximity, phase, enrollment status
-5. **Institutional Resources**: Finds local and national research centers
-6. **Result Persistence**: Saves search for future monitoring
+3. **Eligibility Filtering**: Age check only for now (placeholder)
+4. **Ranking**: Orders by site location relative to the patient, then recruiting status
+5. **Trial Details**: Fetches real contact information for each recommended trial
+6. **Institutional Resources**: Finds local and national research centers
+7. **Result Persistence**: Placeholder - search results are not stored yet
 
 ## 📁 Project Structure
 ```
@@ -167,6 +180,7 @@ clinical_trial_agent/
 ├── agent/
 │   ├── __init__.py
 │   ├── orchestrator.py        # Core agent logic with tool orchestration
+│   ├── mcp_tools.py           # Bridge that lets the orchestrator call the MCP server
 │   └── logger.py              # Production logging system
 ├── data/
 │   └── institution_registry.json  # Curated research institution database
@@ -175,6 +189,8 @@ clinical_trial_agent/
 │   └── institution_registry.py # Research institution lookup service
 ├── logs/                       # Generated log files
 ├── app.py                      # Streamlit web interface
+├── mcp_server.py               # MCP server: search_clinical_trials, get_trial_details, search_institutional_resources
+├── clinical_trial_chatbot.py   # Command-line chatbot that talks to the MCP server
 ├── test_agent.py            # CLI testing script
 ├── requirements.txt
 └── README.md
@@ -185,7 +201,7 @@ clinical_trial_agent/
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `ANTHROPIC_API_KEY` | Yes | Your Anthropic API key for Claude |
-| `CLAUDE_MODEL` | No | Claude model ID (default: `claude-sonnet-4-6`) |
+| `CLAUDE_MODEL` | No | Claude model ID (default: `claude-sonnet-5-5`) |
 
 ## 🧪 Testing
 
@@ -199,24 +215,34 @@ python services/clinicaltrials_api.py
 python test_agent.py
 ```
 
-## 📊 Current Status
+## 🔌 Using the MCP Server
 
-**✅ Implemented:**
-- Real ClinicalTrials.gov API integration
-- Autonomous agent orchestration
-- Real-time UI with activity streaming
-- Production logging system
-- Search history management
-- Direct ClinicalTrials.gov links in final results
-- Graceful fallback on max iterations (partial results instead of hard failure)
-- Institutional research registry (local and national research centers)
-- Smart location matching (nearest trial site with facility name)
+`mcp_server.py` exposes three tools over MCP (stdio): `search_clinical_trials`, `get_trial_details` and `search_institutional_resources`.
 
-**🚧 Planned:**
-- MongoDB persistence for search results
-- Email alerts for new trial matches
-- Automated monitoring for trial updates
-- Enhanced eligibility parsing from trial criteria
+**In the Streamlit app:** tick "Use MCP server for search tools" in the sidebar. The agent then runs those tools through the server (the activity log marks them "via MCP server"). If the server cannot start, the app falls back to the built-in tools. Starting the server adds a few seconds to each search.
+
+**From the command line chatbot:**
+```bash
+python clinical_trial_chatbot.py
+```
+
+**With the MCP Inspector:**
+```bash
+npx @modelcontextprotocol/inspector python mcp_server.py
+```
+
+**In Claude Desktop:** add this to `claude_desktop_config.json` while Claude Desktop is fully quit (the app overwrites the file while running), using full paths to your own Python and `mcp_server.py`:
+```json
+{
+  "mcpServers": {
+    "clinical-trials": {
+      "command": "C:\\path\\to\\ClinicalTrialAgent\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\ClinicalTrialAgent\\mcp_server.py"]
+    }
+  }
+}
+```
+The server writes nothing to standard output except protocol messages, so warnings go to standard error.
 
 ## 🏥 Healthcare Domain Context
 
